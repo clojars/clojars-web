@@ -79,15 +79,28 @@
                (map (partial str "./")))
          (s3/list-object-keys s3-bucket))))
 
-(defn jar-list [db]
-  (->> (jar-m/all-jars db)
+(defn compare-jar-coordinates
+  [[artifact-a version-a] [artifact-b version-b]]
+  ;; Sort by artifact name first
+  (let [artifact-order (compare artifact-a artifact-b)]
+    (if (zero? artifact-order)
+      ;; If we are comparing same artifact name, then do version-aware sort
+      (maven/compare-versions version-a version-b)
+      artifact-order)))
+
+(defn jars->jar-list [jars]
+  (->> jars
        (map (fn [{:keys [group_name jar_name version]}]
               [(if (= group_name jar_name)
                  (symbol jar_name)
                  (symbol group_name jar_name))
                version]))
        distinct
-       sort))
+       (sort compare-jar-coordinates)))
+
+(defn jar-list [db]
+  (->> (jar-m/all-jars db)
+       jars->jar-list))
 
 (defn write-sums [f]
   [(fu/create-checksum-file f :md5)

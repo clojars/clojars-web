@@ -10,7 +10,7 @@
    [clojure.data.xml :as xml]
    [clojure.java.io :as io]
    [clojure.string :as str]
-   [clojure.test :refer [deftest is use-fixtures]]
+   [clojure.test :refer [are deftest is use-fixtures]]
    [matcher-combinators.matchers :as m]
    [matcher-combinators.test])
   (:import
@@ -102,6 +102,52 @@
 
 (deftest all-jars-generation-should-work
   (is (= expected-jar-list (feeds/jar-list help/*db*))))
+
+(deftest comparator-orders-artifacts-before-versions
+  (are [a b] (and (neg? (feeds/compare-jar-coordinates a b))
+                  (pos? (feeds/compare-jar-coordinates b a)))
+    '[aaa "9.0.0"]             '[clova "0.1.0"]
+    '[clova "9.0.0"]           '[org.example/clova "0.1.0"]
+    '[org.alpha/zebra "9.0.0"] '[org.beta/alpha "0.1.0"]))
+
+(deftest comparator-orders-versions-within-an-artifact
+  (are [a b] (and (neg? (feeds/compare-jar-coordinates ['clova a] ['clova b]))
+                  (pos? (feeds/compare-jar-coordinates ['clova b] ['clova a])))
+    "0.9.0"          "0.10.0"
+    "0.2.9"          "0.2.10"
+    "1.0.0-rc1"      "1.0.0-SNAPSHOT"
+    "1.0.0-SNAPSHOT" "1.0.0"))
+
+(deftest comparator-recognizes-equal-coordinates
+  (is (zero? (feeds/compare-jar-coordinates ['clova "1.0.0"] ['clova "1.0.0"]))))
+
+(deftest jar-list-sorts-versions-within-each-artifact
+  (let [jars (mapv (fn [[group-name jar-name version]]
+                    {:group_name group-name
+                     :jar_name jar-name
+                     :version version})
+                  [["org.example" "clova" "0.1.0"]
+                   ["clova" "clova" "0.10.0"]
+                   ["clova" "clova" "1.0.0"]
+                   ["aaa" "aaa" "2.0.0"]
+                   ["clova" "clova" "0.2.0"]
+                   ["clova" "clova" "1.0.0-SNAPSHOT"]
+                   ["clova" "clova" "0.9.0"]
+                   ["clova" "clova" "1.0.0-rc1"]
+                   ["clova" "clova" "0.10.0"]
+                   ["clova" "clova" "0.2.10"]
+                   ["clova" "clova" "0.2.9"]])]
+    (is (= '[[aaa "2.0.0"]
+             [clova "0.2.0"]
+             [clova "0.2.9"]
+             [clova "0.2.10"]
+             [clova "0.9.0"]
+             [clova "0.10.0"]
+             [clova "1.0.0-rc1"]
+             [clova "1.0.0-SNAPSHOT"]
+             [clova "1.0.0"]
+             [org.example/clova "0.1.0"]]
+           (feeds/jars->jar-list jars)))))
 
 (deftest all-poms-generation-should-work
   (is (= expected-pom-list (feeds/pom-list help/*s3-repo-bucket*))))

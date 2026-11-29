@@ -1,12 +1,32 @@
 (ns clojars.unit.web.jar-test
   (:require
+   [clojars.models.jar :as jar-m]
    [clojars.test-helper :as help]
    [clojars.web.jar :as jar]
-   [clojure.test :refer [deftest is use-fixtures]]))
+   [clojure.test :refer [deftest is use-fixtures]]
+   [net.cgrand.enlive-html :as enlive]))
 
 (use-fixtures :each
   help/default-fixture
   help/with-clean-database)
+
+(deftest dependent-versions-are-shown-in-descending-maven-order
+  (let [versions ["0.10.0" "0.10.0-SNAPSHOT" "0.10.0-rc1" "0.2.0"]]
+    (help/add-verified-group "test-user" "test")
+    (doseq [version versions]
+      (jar-m/add-jar help/*db* "test-user"
+                     {:group "test"
+                      :name "dependent"
+                      :version version
+                      :dependencies [{:group_name "test"
+                                      :jar_name "dependency"
+                                      :version "1.0.0"
+                                      :scope "compile"}]}))
+    (let [html (jar/show-dependents help/*db* nil
+                                    {:group_name "test" :jar_name "dependency"})
+          page (enlive/html-resource (java.io.StringReader. html))]
+      (is (= versions
+             (map enlive/text (enlive/select page [:.dependent-versions :a])))))))
 
 (deftest bad-homepage-url-shows-as-text
   (let [html (jar/show-jar help/*db*
