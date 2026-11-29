@@ -389,7 +389,7 @@
               (interpose
                ", "
                (map dependent-version-link
-                    (sort #(maven/compare-versions %2 %1) dep-versions)))]])])]])))
+                    (sort-by :version #(maven/compare-versions %2 %1) dep-versions)))]])])]])))
 
 (defn show-versions [account jar versions]
   (html-doc (str "All versions of " (jar-name jar)) {:account account}
