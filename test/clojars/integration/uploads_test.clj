@@ -1308,8 +1308,8 @@
                  :body (proxy [java.io.InputStream] []
                          (read
                            ([] (throw (java.io.IOException.)))
-                           ([^bytes bytes] (throw (java.io.IOException.)))
-                           ([^bytes bytes off len] (throw (java.io.IOException.)))))
+                           ([^bytes _bytes] (throw (java.io.IOException.)))
+                           ([^bytes _bytes _off _len] (throw (java.io.IOException.)))))
                  :request-method :put
                  :content-length 1000
                  :content-type "txt/plain"

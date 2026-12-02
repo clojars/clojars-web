@@ -1,6 +1,8 @@
-{:lint-as
- {clojars.remote-service/defendpoint    clojure.core/defn
-  clojure.java.jdbc/with-db-transaction clojure.core/let
+{:hooks
+ {:analyze-call {clojars.remote-service/defendpoint hooks.clojars.remote-service/defendpoint}}
+
+ :lint-as
+ {clojure.java.jdbc/with-db-transaction clojure.core/let
   next.jdbc.types/as-other              clojure.core/constantly}
 
  :linters

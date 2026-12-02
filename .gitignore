@@ -30,8 +30,7 @@ home
 
 .clj-kondo/*
 !.clj-kondo/config.edn
-# TODO remove when upgrading to hiccup 2.x
-!.clj-kondo/imports/hiccup
+!.clj-kondo/hooks/
 # TODO push upstream
 !.clj-kondo/imports/kerodon
 bin/.cache
