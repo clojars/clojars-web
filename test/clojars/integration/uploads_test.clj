@@ -1307,25 +1307,20 @@
                  (register-as "dantheman" "test@example.org" "password1234"))
         token (create-deploy-token (session (help/app)) "dantheman" "password1234" "testing")
         headers {"authorization" (auth-header "dantheman" token)}]
-    (-> sess
-        (visit "/repo/../artifact/1.0.0/test.jar" :request-method :put
-               :headers headers
-               :body "Bad jar")
-        (has (status? 400))
-        (visit "/repo/group/..%2F..%2Fasdf/1.0.0/test.jar" :request-method :put
-               :headers headers
-               :body "Bad jar")
-        (has (status? 400))
-        (visit "/repo/group/artifact/..%2F..%2F..%2F1.0.0/test.jar"
-               :request-method :put
-               :headers headers
-               :body "Bad jar")
-        (has (status? 400))
-        (visit "/repo/group/artifact/1.0.0/..%2F..%2F..%2F..%2F/test.jar"
-               :request-method :put
-               :headers headers
-               :body "Bad jar")
-        (has (status? 400)))))
+    (doseq [path ["/repo/../artifact/1.0.0/test.jar"
+                  "/repo/%2e%2E/artifact/1.0.0/test.jar"
+                  "/repo/group/..%2F..%2Fasdf/1.0.0/test.jar"
+                  "/repo/group/%2e%2E%2F%2e%2e%2Fasdf/1.0.0/test.jar"
+                  "/repo/group/artifact/..%2F..%2F..%2F1.0.0/test.jar"
+                  "/repo/group/artifact/%2E%2E%2F%2E%2E%2F%2E%2E%2F1.0.0/test.jar"
+                  "/repo/group/artifact/1.0.0/..%2F..%2F..%2F..%2F/test.jar"
+                  "/repo/group/artifact/1.0.0/%2E%2E%2F%2e%2e%2F%2E%2E%2F%2E%2E%2F/test.jar"]]
+      (testing (format "with a path of %s" path)
+        (-> sess
+            (visit path :request-method :put
+                   :headers headers
+                   :body "Bad jar")
+            (has (status? 400)))))))
 
 (deftest does-not-write-incomplete-file
   (-> (session (help/app))

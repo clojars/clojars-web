@@ -747,7 +747,8 @@
 
 (defn wrap-reject-double-dot [f]
   (fn [req]
-    (if (re-find #"\.\." (:uri req))
+    ;; Decode to catch encoded variants as well
+    (if (re-find #"\.\." (codec/url-decode (:uri req)))
       {:status 400 :headers {}}
       (f req))))
 
