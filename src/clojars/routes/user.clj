@@ -93,7 +93,7 @@
                     event-emitter
                     account
                     {:as user :keys [otp_active]}
-                    {:keys [password]}
+                    {:keys [otp]}
                     details]
   (log/with-context {:tag :mfa-disable
                      :username account}
@@ -105,14 +105,7 @@
         (assoc (redirect "/mfa")
                :flash "Two-factor auth already disabled."))
 
-      (not (user-m/has-password? user))
-      (do
-        (log/info {:status :failed
-                   :reason :no-password})
-        (assoc (redirect "/mfa")
-               :flash uv/no-password-message))
-
-      (user-m/password-matches? user password)
+      (auth/valid-otp-token|recovery-code? otp user)
       (do
         (user-m/disable-otp! db account)
         (log/info {:status :success})
@@ -127,9 +120,9 @@
       :else
       (do
         (log/info {:status :failed
-                   :reason :password-incorrect})
+                   :reason :otp-incorrect})
         (assoc (redirect "/mfa")
-               :flash "Password incorrect.")))))
+               :flash "Two-factor code incorrect.")))))
 
 (defn routes [db email-validation event-emitter hcaptcha hibp mailer]
   (compojure/routes

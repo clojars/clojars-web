@@ -10,7 +10,8 @@
    [clojure.test :refer [deftest is testing use-fixtures]]
    [kerodon.core :refer [fill-in follow follow-redirect
                          press session visit within]]
-   [kerodon.test :refer [has status? text? value?]]))
+   [kerodon.test :refer [has status? text? value?]]
+   [one-time.core :as ot]))
 
 (use-fixtures :each
   help/default-fixture
@@ -518,5 +519,20 @@
           (is (re-find #"your recovery code" body)))
         (help/assert-email-user-footer [["fixture@example.org" "fixture"]]
                                        @email/mock-emails)))))
+
+(deftest user-cannot-disable-mfa-with-invalid-code
+  (register-as (session (help/app)) "fixture" "fixture@example.org" "password1234")
+  (let [[otp-secret] (enable-mfa (session (help/app)) "fixture" "password1234")]
+    (-> (session (help/app))
+        (login-as "fixture" "password1234" (ot/get-totp-token otp-secret))
+        (follow-redirect)
+        (visit "/mfa")
+        (fill-in "Two-Factor Code" (inc (ot/get-totp-token otp-secret)))
+        (press "Disable two-factor authentication")
+        (follow-redirect)
+        (within [:div#notice]
+          (has (text? "Two-factor code incorrect.")))
+        (within [:strong]
+          (has (text? "enabled."))))))
 
 
