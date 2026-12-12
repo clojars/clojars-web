@@ -5,6 +5,9 @@ on:
     - cron: '0 8 * * *'  # Daily at 08:00 UTC
   workflow_dispatch:
 
+concurrency:
+  group: nvd-check-${{ github.ref }}
+
 jobs:
   nvd-check:
     name: Check dependencies for CVEs
@@ -44,7 +47,7 @@ jobs:
           EXIT_CODE=${PIPESTATUS[0]}
           set -e
           echo "exit_code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
-          exit 0  # always succeed so artifact upload and Slack notify always run
+          exit 0
 
       - name: Upload NVD Report
         if: always()
@@ -57,59 +60,72 @@ jobs:
           retention-days: 90
           if-no-files-found: warn
 
-      - name: Parse Vulnerabilities
-        if: always()
-        id: parse
+      - name: Restore previous NVD result
+        id: previous
+        if: ${{ !cancelled() }}
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25  # v5
+        with:
+          path: nvd-result.json
+          key: nvd-result-v1-${{ github.ref }}:${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: 'nvd-result-v1-${{ github.ref }}:'
+
+      - name: Compare NVD results
+        if: ${{ !cancelled() }}
+        id: compare
+        env:
+          NVD_EXIT_CODE: ${{ steps.nvd.outputs.exit_code }}
         run: |
           REPORT="target/nvd/dependency-check-report.json"
+          if [[ ! -f nvd-result.json ]]; then echo '[]' > nvd-result.json; fi
 
-          if [[ ! -f "$REPORT" ]]; then
-            echo "has_vulns=false" >> "$GITHUB_OUTPUT"
-            echo "vuln_count=0" >> "$GITHUB_OUTPUT"
-            exit 0
+          count=''
+          if jq -ce '
+            [.dependencies[] | .fileName as $file | .vulnerabilities[]?
+             | [$file, .name, (.severity // "UNKNOWN")]] | unique
+          ' "$REPORT" > current.json; then
+            count=$(jq length current.json)
+          fi
+          # nvd-clojure exits 255 when findings exceed the severity threshold.
+          if [[ -n "$count" && ( "$NVD_EXIT_CODE" == 0 || ( "$NVD_EXIT_CODE" == 255 && "$count" -gt 0 ) ) ]]; then
+            echo "vuln_count=$count" >> "$GITHUB_OUTPUT"
+          else
+            jq -cn --arg code "$NVD_EXIT_CODE" '{failed: true, exit_code: $code}' > current.json
+            echo 'failed=true' >> "$GITHUB_OUTPUT"
           fi
 
-          VULN_COUNT=$(jq '[.dependencies[] | select(.vulnerabilities != null) | .vulnerabilities[]] | length' "$REPORT")
-          echo "vuln_count=$VULN_COUNT" >> "$GITHUB_OUTPUT"
-
-          if [[ "$VULN_COUNT" -gt 0 ]]; then
-            echo "has_vulns=true" >> "$GITHUB_OUTPUT"
-            # Build a summary (capped to avoid Slack block limits)
-            jq -r '
-              [.dependencies[]
-               | select(.vulnerabilities != null)
-               | .fileName as $file
-               | .vulnerabilities[]
-               | "• *<https://duckduckgo.com/?q=\(.name)|\(.name)>* [\(.severity // "UNKNOWN")] in `\($file)`\n  \(.description | if length > 150 then .[0:150] + "…" else . end)"]
-              | join("\n\n")
-            ' "$REPORT" > vuln-summary.txt
-          else
-            echo "has_vulns=false" >> "$GITHUB_OUTPUT"
+          if ! cmp -s nvd-result.json current.json; then
+            mv current.json nvd-result.json
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
           fi
 
       - name: Notify Slack
-        if: always()
+        id: notify
+        if: ${{ !cancelled() && steps.compare.outputs.changed == 'true' }}
         env:
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          HAS_VULNS: ${{ steps.parse.outputs.has_vulns }}
-          VULN_COUNT: ${{ steps.parse.outputs.vuln_count }}
+          VULN_COUNT: ${{ steps.compare.outputs.vuln_count }}
+          FAILED: ${{ steps.compare.outputs.failed }}
           NVD_EXIT_CODE: ${{ steps.nvd.outputs.exit_code }}
         run: |
-          VULN_WORD=$([ "$VULN_COUNT" -eq 1 ] && echo 'vulnerability' || echo 'vulnerabilities')
-          if [[ "$HAS_VULNS" == "true" ]]; then
+          if [[ "$FAILED" == "true" ]]; then
+            COLOR="#ffaa00"
+            printf -v MESSAGE $'⚠️ *NVD Dependency Check* — check failed to complete (exit code %s)\n\n<%s|View run>' \
+              "${NVD_EXIT_CODE:-unavailable}" "$RUN_URL"
+          elif [[ "$VULN_COUNT" -gt 0 ]]; then
+            VULN_WORD=$([ "$VULN_COUNT" -eq 1 ] && echo 'vulnerability' || echo 'vulnerabilities')
             COLOR="#cc0000"
-            BODY=$(cat vuln-summary.txt)
+            BODY=$(jq -r '
+              [.dependencies[] | .fileName as $file | .vulnerabilities[]?
+               | "• *<https://duckduckgo.com/?q=\(.name)|\(.name)>* [\(.severity // "UNKNOWN")] in `\($file)`\n  \(.description | if length > 150 then .[0:150] + "…" else . end)"]
+              | unique | join("\n\n")
+            ' target/nvd/dependency-check-report.json)
             # Truncate if too long for Slack (block text limit is 3000 chars)
             if [[ ${#BODY} -gt 2800 ]]; then
               printf -v BODY $'%s…\n_(output truncated — see run for full report)_' "${BODY:0:2800}"
             fi
             printf -v MESSAGE $'⚠️ *NVD Dependency Check* — %s %s found\n\n*Details:*\n%s\n\n<%s|View run>' \
               "$VULN_COUNT" "$VULN_WORD" "$BODY" "$RUN_URL"
-          elif [[ "$NVD_EXIT_CODE" != "0" ]]; then
-            COLOR="#ffaa00"
-            printf -v MESSAGE $'⚠️ *NVD Dependency Check* — check failed to complete (exit code %s)\n\n<%s|View run>' \
-              "$NVD_EXIT_CODE" "$RUN_URL"
           else
             COLOR="#36a64f"
             printf -v MESSAGE $'✅ *NVD Dependency Check* — no vulnerabilities found\n\n<%s|View run>' \
@@ -128,6 +144,13 @@ jobs:
               }]
             }')" \
             "$SLACK_WEBHOOK_URL"
+
+      - name: Save notified NVD result
+        if: ${{ !cancelled() && steps.notify.outcome == 'success' }}
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25  # v5
+        with:
+          path: nvd-result.json
+          key: ${{ steps.previous.outputs.cache-primary-key }}
 
       - name: Save Maven cache
         if: always() && steps.maven-cache-restore.outputs.cache-hit != 'true'
