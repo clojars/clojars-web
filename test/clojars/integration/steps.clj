@@ -144,7 +144,7 @@
       (login-as-with-otp+retry user password otp-secret)
       (follow-redirect)
       (visit "/mfa")
-      (fill-in "Password" password)
+      (fill-in "Two-Factor Code" (str (ot/get-totp-token otp-secret)))
       (press "Disable two-factor authentication")))
 
 (defn file-repo [path]

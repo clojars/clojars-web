@@ -52,6 +52,12 @@
                        (util/parse-long))]
     (ot/is-valid-totp-token? otp-n otp_secret_key)))
 
+(defn valid-otp-token|recovery-code?
+  "Returns true if otp is a valid TOTP token or the recovery code."
+  [otp {:as user :keys [otp_recovery_code]}]
+  (or (valid-totp-token? otp user)
+      (creds/bcrypt-verify otp otp_recovery_code)))
+
 (defn- validate-otp
   [db
    event-emitter

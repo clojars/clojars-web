@@ -307,15 +307,22 @@
        [:p
         "With two-factor authentication, you can set up a Time-based One Time Password (TOTP) device "
         "that will generate tokens you can use in addition to your password to log in."]]
-      [:p "Two-factor authentication is currently "
-       [:strong (if otp_active "enabled." "disabled.")]
-       (format " To %s it, enter your password." (if otp_active "disable" "enable"))]
-      (form-to [(if otp_active :delete :post) "/mfa"]
-               (label :password "Password")
-               (password-field {:required true}
-                               :password)
-               (submit-button (format "%s two-factor authentication"
-                                      (if otp_active "Disable" "Enable"))))])))
+      (if otp_active
+        (form-to [:delete "/mfa"]
+                 (label :otp "Two-Factor Code")
+                 [:p "Two-factor authentication is currently " [:strong "enabled."]
+                  " To disable it, enter the 6-digit code from your authenticator app, or your recovery code."]
+                 (text-field {:required true
+                              :placeholder "123456"
+                              :autocomplete "one-time-code"}
+                             :otp)
+                 (submit-button "Disable two-factor authentication"))
+        (form-to [:post "/mfa"]
+                 (label :password "Password")
+                 [:p "Two-factor authentication is currently " [:strong "disabled."] " To enable it, enter your password."]
+                 (password-field {:required true}
+                                 :password)
+                 (submit-button "Enable two-factor authentication")))])))
 
 (defn setup-mfa
   [account {:as _user :keys [email otp_secret_key]} flash-msg]
