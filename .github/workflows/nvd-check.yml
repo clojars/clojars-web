@@ -44,7 +44,7 @@ jobs:
           EXIT_CODE=${PIPESTATUS[0]}
           set -e
           echo "exit_code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
-          exit 0  # always succeed so artifact upload and Slack notify always run
+          exit 0
 
       - name: Upload NVD Report
         if: always()
@@ -57,63 +57,39 @@ jobs:
           retention-days: 90
           if-no-files-found: warn
 
-      - name: Parse Vulnerabilities
-        if: always()
-        id: parse
-        run: |
-          REPORT="target/nvd/dependency-check-report.json"
-
-          if [[ ! -f "$REPORT" ]]; then
-            echo "has_vulns=false" >> "$GITHUB_OUTPUT"
-            echo "vuln_count=0" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          VULN_COUNT=$(jq '[.dependencies[] | select(.vulnerabilities != null) | .vulnerabilities[]] | length' "$REPORT")
-          echo "vuln_count=$VULN_COUNT" >> "$GITHUB_OUTPUT"
-
-          if [[ "$VULN_COUNT" -gt 0 ]]; then
-            echo "has_vulns=true" >> "$GITHUB_OUTPUT"
-            # Build a summary (capped to avoid Slack block limits)
-            jq -r '
-              [.dependencies[]
-               | select(.vulnerabilities != null)
-               | .fileName as $file
-               | .vulnerabilities[]
-               | "• *<https://duckduckgo.com/?q=\(.name)|\(.name)>* [\(.severity // "UNKNOWN")] in `\($file)`\n  \(.description | if length > 150 then .[0:150] + "…" else . end)"]
-              | join("\n\n")
-            ' "$REPORT" > vuln-summary.txt
-          else
-            echo "has_vulns=false" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Notify Slack
-        if: always()
+        if: ${{ !cancelled() }}
         env:
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          HAS_VULNS: ${{ steps.parse.outputs.has_vulns }}
-          VULN_COUNT: ${{ steps.parse.outputs.vuln_count }}
           NVD_EXIT_CODE: ${{ steps.nvd.outputs.exit_code }}
         run: |
-          VULN_WORD=$([ "$VULN_COUNT" -eq 1 ] && echo 'vulnerability' || echo 'vulnerabilities')
-          if [[ "$HAS_VULNS" == "true" ]]; then
+          REPORT="target/nvd/dependency-check-report.json"
+          VULN_COUNT=$(jq -e '[.dependencies[] | .vulnerabilities[]?] | length' "$REPORT") || VULN_COUNT=''
+
+          if [[ "$NVD_EXIT_CODE" == 0 && "$VULN_COUNT" == 0 ]]; then
+            exit 0
+          fi
+
+          # nvd-clojure exits 255 when findings exceed the severity threshold.
+          if [[ "$VULN_COUNT" -gt 0 && ( "$NVD_EXIT_CODE" == 0 || "$NVD_EXIT_CODE" == 255 ) ]]; then
+            VULN_WORD=$([ "$VULN_COUNT" -eq 1 ] && echo 'vulnerability' || echo 'vulnerabilities')
             COLOR="#cc0000"
-            BODY=$(cat vuln-summary.txt)
+            BODY=$(jq -r '
+              [.dependencies[] | .fileName as $file | .vulnerabilities[]?
+               | "• *<https://duckduckgo.com/?q=\(.name)|\(.name)>* [\(.severity // "UNKNOWN")] in `\($file)`\n  \(.description | if length > 150 then .[0:150] + "…" else . end)"]
+              | join("\n\n")
+            ' "$REPORT")
             # Truncate if too long for Slack (block text limit is 3000 chars)
             if [[ ${#BODY} -gt 2800 ]]; then
               printf -v BODY $'%s…\n_(output truncated — see run for full report)_' "${BODY:0:2800}"
             fi
             printf -v MESSAGE $'⚠️ *NVD Dependency Check* — %s %s found\n\n*Details:*\n%s\n\n<%s|View run>' \
               "$VULN_COUNT" "$VULN_WORD" "$BODY" "$RUN_URL"
-          elif [[ "$NVD_EXIT_CODE" != "0" ]]; then
+          else
             COLOR="#ffaa00"
             printf -v MESSAGE $'⚠️ *NVD Dependency Check* — check failed to complete (exit code %s)\n\n<%s|View run>' \
-              "$NVD_EXIT_CODE" "$RUN_URL"
-          else
-            COLOR="#36a64f"
-            printf -v MESSAGE $'✅ *NVD Dependency Check* — no vulnerabilities found\n\n<%s|View run>' \
-              "$RUN_URL"
+              "${NVD_EXIT_CODE:-unavailable}" "$RUN_URL"
           fi
 
           curl --fail -s -X POST \
