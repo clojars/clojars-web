@@ -143,3 +143,10 @@
   (str/lower-case (apply str (map #(format "%02X" %) byte-array))))
 
 (def generate-secure-hex-token (comp hexadecimalize generate-secure-token))
+
+(defn generate-secure-short-code
+  "Generates a secure 6-digit numeric code as a string."
+  []
+  (let [rng (SecureRandom/getInstance "SHA1PRNG")
+        code (.nextInt rng 1000000)]
+    (format "%06d" code)))

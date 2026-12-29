@@ -19,11 +19,16 @@
           (view/mfa-form (:otp_failed params) flash)
           (response/redirect "/login")))
 
-   (GET "/login/verify-email" {:keys [flash session]}
+   (GET "/login/verify-email" {:keys [flash params session]}
         (if (auth/pending-email-verification? session)
           (let [username (::auth/pending-email-verification-username session)
-                user     (user-m/find-user db username)]
-            (view/verify-email-pending-form (:email user) flash))
+                {:keys [code_failed]} params
+                user (user-m/find-user db username)
+                error (when code_failed
+                        (case code_failed
+                          "locked" "Too many incorrect attempts. Please request a new code."
+                          "Invalid or expired code. Please try again."))]
+            (view/verify-email-pending-form (:email user) (or error flash)))
           (response/redirect "/login")))
 
    (POST "/login/verify-email/resend" {:keys [session]}

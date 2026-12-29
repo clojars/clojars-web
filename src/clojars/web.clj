@@ -60,10 +60,10 @@
   [{:as _system :keys [db email-validation event-emitter hcaptcha hibp mailer search stats]}]
   (let [db (:spec db)]
     (routes
-     (GET "/" _
+     (GET "/" {:keys [flash]}
           (try-account
            #(if %
-              (dashboard db %)
+              (dashboard db % flash)
               (index-page db stats %))))
      (GET "/search" {:keys [params]}
           (try-account

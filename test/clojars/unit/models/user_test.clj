@@ -125,38 +125,58 @@
     ;; Initially email is not verified
     (is (match? {:email_verified false
                  :email_verified_at nil
-                 :email_verification_code nil}
+                 :email_verification_code nil
+                 :email_verification_short_code nil}
                 (user-m/find-user help/*db* name)))
-    ;; Set a verification code
+    ;; Set verification codes
     (let [ts (db/get-time)
-          code (with-redefs [db/get-time (constantly ts)]
-                 (user-m/set-email-verification-code help/*db* name))]
+          {:keys [code short-code]} (with-redefs [db/get-time (constantly ts)]
+                                      (user-m/set-email-verification-code help/*db* name))]
       (is (string? code))
       (is (= 40 (count code))) ;; 20 bytes hex = 40 chars
-      ;; Can find the user by code
+      (is (string? short-code))
+      (is (= 6 (count short-code))) ;; 6 digit code
+      (is (re-matches #"\d{6}" short-code))
+      ;; Can find the user by long code
       (is (match? {:user name
                    :email_verification_code code
+                   :email_verification_short_code short-code
                    :email_verification_code_created_at ts}
                   (user-m/find-user-by-email-verification-code help/*db* code)))
+      ;; Can verify the user by short code
+      (is (match? {:user name}
+                  (user-m/verify-email-short-code help/*db* name short-code)))
+      ;; Wrong short code returns nil
+      (is (nil? (user-m/verify-email-short-code help/*db* name "0000000")))
+      ;; Wrong username returns nil
+      (is (nil? (user-m/verify-email-short-code help/*db* "otheruser" short-code)))
       ;; Mark email verified
       (with-redefs [db/get-time (constantly ts)]
         (user-m/mark-email-verified help/*db* name))
       (is (match? {:email_verified true
                    :email_verified_at ts
                    :email_verification_code nil
+                   :email_verification_short_code nil
                    :email_verification_code_created_at nil}
                   (user-m/find-user help/*db* name)))
-      ;; Code is no longer valid
-      (is (nil? (user-m/find-user-by-email-verification-code help/*db* code))))))
+      ;; Codes are no longer valid
+      (is (nil? (user-m/find-user-by-email-verification-code help/*db* code)))
+      (is (nil? (user-m/verify-email-short-code help/*db* name short-code))))))
 
 (deftest email-verification-code-expiry
   (let [email "test@example.com"
         name  "testuser"]
     (user-m/add-user help/*db* email name "password1234")
-    (let [code (user-m/set-email-verification-code help/*db* name)]
-      (is (some? (user-m/find-user-by-email-verification-code help/*db* code)))
+    (let [{:keys [code short-code]} (user-m/set-email-verification-code help/*db* name)]
+      (is (match?
+           {:user name}
+           (user-m/find-user-by-email-verification-code help/*db* code)))
+      (is (match?
+           {:user name}
+           (user-m/verify-email-short-code help/*db* name short-code)))
       (time/with-now (time/days-from 2)
-        (is (nil? (user-m/find-user-by-email-verification-code help/*db* code)))))))
+        (is (nil? (user-m/find-user-by-email-verification-code help/*db* code)))
+        (is (nil? (user-m/verify-email-short-code help/*db* name short-code)))))))
 
 
 (deftest merge-users

@@ -12,7 +12,7 @@
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing use-fixtures]]
    [kerodon.core :refer [follow follow-redirect press session visit within]]
-   [kerodon.test :refer [has status? text?]]
+   [kerodon.test :refer [has missing? status? text?]]
    [net.cgrand.enlive-html :as enlive]
    [next.jdbc.sql :as sql]
    [one-time.core :as ot])
@@ -148,6 +148,52 @@
             (has (text? "Your email address has been confirmed. Please log in."))))
       (is (true? (:email_verified (user-m/find-user help/*db* "unverified")))))))
 
+(defn- latest-short-code []
+  (let [[_ _ body] (last @email/mock-emails)]
+    (second (re-find #"Your verification code is:\s+(\d{6})" body))))
+
+(deftest email-verification-short-code-verifies-and-logs-in
+  ;; Entering the short code marks the email verified and completes the login.
+  (let [app (help/app)]
+    (email/expect-mock-emails 1)
+    (let [state (-> (register-unverified-as (session app) "unverified" "unverified@example.org" "password1234")
+                    (follow-redirect)
+                    (has (status? 200)))]
+      (is (true? (email/wait-for-mock-emails)))
+      (let [short-code (latest-short-code)]
+        (is (string? short-code))
+        (is (= 6 (count short-code)))
+        (-> state
+            (kerodon.core/fill-in "Verification Code" short-code)
+            (press "Verify")
+            (follow-redirect)
+            (has (status? 200))
+            (within [:.light-article :> :h1]
+              (has (text? "Dashboard (unverified)")))
+            (within [:div#notice]
+              (has (text? "Your email address has been verified.")))
+            ;; the flash is shown once
+            (visit "/")
+            (within [:.light-article :> :h1]
+              (has (text? "Dashboard (unverified)")))
+            (has (missing? [:div#notice])))
+        (is (true? (:email_verified (user-m/find-user help/*db* "unverified"))))))))
+
+(deftest email-verification-short-code-invalid-shows-error
+  ;; Entering an invalid short code shows an error.
+  (let [app (help/app)]
+    (email/expect-mock-emails 1)
+    (-> (register-unverified-as (session app) "unverified" "unverified@example.org" "password1234")
+        (follow-redirect)
+        (has (status? 200))
+        (kerodon.core/fill-in "Verification Code" "000000")
+        (press "Verify")
+        (follow-redirect)
+        (has (status? 200))
+        (within [:div#notice]
+          (has (text? "Invalid or expired code. Please try again."))))
+    (is (false? (:email_verified (user-m/find-user help/*db* "unverified"))))))
+
 (deftest expired-verification-link-shows-error-page
   ;; An invalid or expired link shows the error page.
   (let [app (help/app)]
@@ -228,17 +274,74 @@
       (is (= "newuser@example.org" to))
       (is (= "Confirm your Clojars email address" subject)))))
 
-(deftest post-registration-login-for-pre-boundary-account-succeeds
+(deftest old-unverified-account-must-verify-at-login
+  ;; Accounts created before the old boundary date are no longer exempt.
   (let [app (help/app)
-        pre-boundary-date #inst "2026-10-01"
-        state (with-redefs [db/get-time (constantly (Timestamp. (.getTime pre-boundary-date)))]
-                (-> (session app)
-                    (register-unverified-as "newuser" "newuser@example.org" "password1234")
+        pre-boundary-date #inst "2026-10-01"]
+    (with-redefs [db/get-time (constantly (Timestamp. (.getTime pre-boundary-date)))]
+      (user-m/add-user help/*db* "old@example.org" "olduser" "password1234"))
+    (email/expect-mock-emails 1)
+    (let [state (-> (session app)
+                    (login-as "olduser" "password1234")
                     (follow-redirect)
-                    (has (status? 200))))]
-    (-> state
-        (login-as "newuser" "password1234")
-        (follow-redirect)
-        (has (status? 200))
-        (within [:.light-article :> :h1]
-          (has (text? "Dashboard (newuser)"))))))
+                    (has (status? 200))
+                    (within [:div.small-section :> :h1]
+                      (has (text? "Please verify your email address."))))]
+      (is (true? (email/wait-for-mock-emails)))
+      ;; exactly one verification email is sent
+      (is (= 1 (count @email/mock-emails)))
+      (-> state
+          (kerodon.core/fill-in "Verification Code" (latest-short-code))
+          (press "Verify")
+          (follow-redirect)
+          (has (status? 200))
+          (within [:.light-article :> :h1]
+            (has (text? "Dashboard (olduser)"))))
+      (is (true? (:email_verified (user-m/find-user help/*db* "olduser")))))))
+
+(deftest unverified-account-with-mfa-verifies-after-mfa
+  (let [app (help/app)]
+    (user-m/add-user help/*db* "mfa@example.org" "mfauser" "password1234")
+    (user-m/set-otp-secret-key! help/*db* "mfauser")
+    (user-m/enable-otp! help/*db* "mfauser")
+    (let [otp-secret (:otp_secret_key (user-m/find-user help/*db* "mfauser"))]
+      (email/expect-mock-emails 1)
+      (let [state (-> (session app)
+                      (login-as-with-otp+retry "mfauser" "password1234" otp-secret)
+                      (follow-redirect)
+                      (has (status? 200))
+                      (within [:div.small-section :> :h1]
+                        (has (text? "Please verify your email address."))))]
+        (is (true? (email/wait-for-mock-emails)))
+        (-> state
+            (kerodon.core/fill-in "Verification Code" (latest-short-code))
+            (press "Verify")
+            (follow-redirect)
+            (within [:.light-article :> :h1]
+              (has (text? "Dashboard (mfauser)"))))))))
+
+(deftest email-verification-locks-out-after-too-many-wrong-codes
+  (let [app (help/app)]
+    (user-m/add-user help/*db* "lock@example.org" "lockuser" "password1234")
+    (email/expect-mock-emails 1)
+    (let [state (-> (session app)
+                    (login-as "lockuser" "password1234")
+                    (follow-redirect))]
+      (is (true? (email/wait-for-mock-emails)))
+      (let [good (latest-short-code)
+            bad  (if (= "000000" good) "111111" "000000")
+            state (reduce (fn [st _]
+                            (-> st
+                                (kerodon.core/fill-in "Verification Code" bad)
+                                (press "Verify")
+                                (follow-redirect)))
+                          state
+                          (range user-m/max-email-verification-attempts))]
+        ;; even the right code is now rejected
+        (-> state
+            (kerodon.core/fill-in "Verification Code" good)
+            (press "Verify")
+            (follow-redirect)
+            (within [:div#notice]
+              (has (text? "Too many incorrect attempts. Please request a new code."))))
+        (is (false? (:email_verified (user-m/find-user help/*db* "lockuser"))))))))

@@ -316,14 +316,19 @@
 
 ;; Email verification
 
-(def email-verification-required-date #inst "2026-10-12")
+(def max-email-verification-attempts 5)
 
-(defn require-email-verification-to-login?
-  "Returns true for users created after the verification boundary date. Will be
-  removed when we require validation for all users."
-  [{:as _user created :created email-verified? :email_verified}]
-  (and (not email-verified?)
-       (time/date-after created email-verification-required-date)))
+(defn email-verification-attempts-exceeded?
+  [{:as _user attempts :email_verification_failed_attempts}]
+  (>= (or attempts 0) max-email-verification-attempts))
+
+(defn record-failed-email-verification-attempt!
+  [db username]
+  (db/q db
+        {:update :users
+         :set {:email_verification_failed_attempts
+               [:+ :email_verification_failed_attempts 1]}
+         :where [:= :user username]}))
 
 (def verify-email-resend-rate-limit-seconds 60)
 
@@ -340,13 +345,19 @@
          (> elapsed-s verify-email-resend-rate-limit-seconds))))
 
 (defn set-email-verification-code
+  "Sets both the long verification code (for email links) and a short 6-digit
+  code (for manual entry). Returns a map with both codes."
   [db username]
-  (let [code (db/generate-secure-hex-token 20)]
+  (let [code (db/generate-secure-hex-token 20)
+        short-code (db/generate-secure-short-code)]
     (sql/update! db :users
                  {:email_verification_code            code
+                  :email_verification_short_code      short-code
+                  :email_verification_failed_attempts 0
                   :email_verification_code_created_at (db/get-time)}
                  {db/user-column username})
-    code))
+    {:code code
+     :short-code short-code}))
 
 (defn find-user-by-email-verification-code
   [db code]
@@ -360,20 +371,38 @@
                    (Timestamp/from (time/days-ago 1))]]
           :limit 1})))
 
+(defn verify-email-short-code
+  "Returns the user if the short code matches and hasn't expired (24h), nil otherwise."
+  [db username short-code]
+  (first
+   (db/q db
+         {:select :*
+          :from :users
+          :where [:and
+                  [:= :user username]
+                  [:= :email_verification_short_code short-code]
+                  [:>= :email_verification_code_created_at
+                   (Timestamp/from (time/days-ago 1))]]
+          :limit 1})))
+
+(def ^:private common-email-verification-reset-fields
+  {:email_verification_code            nil
+   :email_verification_short_code      nil
+   :email_verification_failed_attempts 0
+   :email_verification_code_created_at nil})
+
 (defn mark-email-verified
   [db username]
   (sql/update! db :users
-               {:email_verified                     true
-                :email_verified_at                  (db/get-time)
-                :email_verification_code            nil
-                :email_verification_code_created_at nil}
+               (merge {:email_verified    true
+                       :email_verified_at (db/get-time)}
+                      common-email-verification-reset-fields)
                {db/user-column username}))
 
 (defn mark-email-unverified
   [db username]
   (sql/update! db :users
-               {:email_verified                     false
-                :email_verified_at                  nil
-                :email_verification_code            nil
-                :email_verification_code_created_at nil}
+               (merge {:email_verified    false
+                       :email_verified_at nil}
+                      common-email-verification-reset-fields)
                {db/user-column username}))

@@ -1,6 +1,6 @@
 (ns clojars.web.login
   (:require
-   [clojars.web.common :refer [html-doc flash form-to]]
+   [clojars.web.common :refer [error-flash flash form-to html-doc]]
    [clojars.web.helpers :as helpers]
    [clojure.string :as str]
    [hiccup.element :refer [link-to]]
@@ -50,9 +50,21 @@
   (html-doc
    "Verify your email address" {}
    [:div.small-section
-    (flash flash-msg)
+    (error-flash flash-msg)
     [:h1 "Please verify your email address."]
-    [:p (format "We sent a verification link to %s. Please check your inbox and click the link to continue." email)]
+    [:p (format "We sent a verification code to %s." email)]
+    [:p "Enter the 6-digit code from the email, or click the link in the email."]
+    (form-to [:post "/login/verify-email" :class "row"]
+             (label :code "Verification Code")
+             (text-field {:placeholder "000000"
+                          :maxlength "6"
+                          :pattern "[0-9]{6}"
+                          :inputmode "numeric"
+                          :autofocus true}
+                         :code)
+             (submit-button "Verify"))
+    [:p
+     "Didn't receive the email? Check your spam folder, or:"]
     (form-to [:post "/login/verify-email/resend"]
              (submit-button "Resend verification email"))]))
 

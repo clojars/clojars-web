@@ -77,8 +77,8 @@
     (common/account-footer username)]))
 
 (defn- send-email-verification-email
-  [{:keys [db mailer]} {:as user username :user} context]
-  (let [code (user-m/set-email-verification-code db username)
+  [{:keys [db mailer]} {:as user username :user}]
+  (let [{:keys [code short-code]} (user-m/set-email-verification-code db username)
         base-url (:base-url (config/config))
         verification-url (str base-url "/email-verification/" code)]
     (notifications/send
@@ -86,26 +86,25 @@
      "Confirm your Clojars email address"
      ["Hello,"
       (format "Please confirm your email address for your Clojars account: %s." username)
-      "To verify your email address, click the following link:"
+      "Your verification code is:"
+      (format "    %s" short-code)
+      "Enter this code on the verification page, or click the link below:"
       verification-url
-      "This link is valid for 24 hours or until you request a new confirmation email."
-      (when (= :login context)
-        "NOTE: After 2027-01-01, your email must be verified before you can log in.")
+      "This code and link are valid for 24 hours or until you request a new one."
       (common/account-footer username)])))
-
-(defmethod notifications/notification :user-logged-in
-  [_type {:as ctx user :user} _data]
-  (when (user-m/verify-email-send-allowed? user)
-    (send-email-verification-email ctx user :login)))
 
 (defmethod notifications/notification :user-registered
   [_type {:as ctx :keys [user]} _data]
-  (send-email-verification-email ctx user :registration))
+  (send-email-verification-email ctx user))
+
+(defmethod notifications/notification :login-without-verified-email
+  [_type {:as ctx :keys [user]} _data]
+  (send-email-verification-email ctx user))
 
 (defmethod notifications/notification :email-verification-email-requested
   [_type {:as ctx :keys [user]} _data]
   (when (user-m/verify-email-send-allowed? user)
-    (send-email-verification-email ctx user :resend)))
+    (send-email-verification-email ctx user)))
 
 (defmethod notifications/notification :users-merged
   [_type
