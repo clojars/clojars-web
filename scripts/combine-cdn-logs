@@ -18,12 +18,14 @@ source "$dir/set_default_java_opts.bash"
 mkdir -p tmp
 
 S3_LOG_BUCKET=clojars-fastly-logs
+RAW_LOG_PREFIX=raw/text/
+COMBINED_LOG_PREFIX=combined/text/
 
 java "${JAVA_OPTS[@]}" -cp "$clojars_jar" clojure.main -m clojars.tools.combine-cdn-logs \
-     "$S3_LOG_BUCKET" "$DATE" "$output_file"
+     "$S3_LOG_BUCKET" "$RAW_LOG_PREFIX" "$DATE" "$output_file"
 
 if [ -s "$output_file" ]; then
   gzipped_file="tmp/combined-${DATE}.log.gz"
   gzip --best --stdout "$output_file" > "$gzipped_file"
-  aws s3 cp --no-progress --content-type 'application/gzip' "$gzipped_file" "s3://${S3_LOG_BUCKET}/"
+  aws s3 cp --no-progress --content-type 'application/gzip' "$gzipped_file" "s3://${S3_LOG_BUCKET}/${COMBINED_LOG_PREFIX}"
 fi
