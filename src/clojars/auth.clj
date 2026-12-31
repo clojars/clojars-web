@@ -237,6 +237,34 @@
   [session]
   (some? (::pending-email-verification-username session)))
 
+(def ^:private email-verification-exempt-paths
+  #{"/login/verify-email"
+    "/login/verify-email/resend"
+    "/logout"})
+
+(defn- email-verification-exempt?
+  [path]
+  (or (contains? email-verification-exempt-paths path)
+      ;; the emailed verification link
+      (str/starts-with? path "/email-verification/")))
+
+(defn wrap-require-verified-email
+  "Ring middleware (must be inside `friend/authenticate`) that keeps a logged-in
+  user with an unverified email address out of the rest of the app. This covers
+  users who change their email address while logged in, and any session that
+  predates mandatory verification. They are sent to the verification page,
+  which needs the pending-verification session key set, as for logins."
+  [handler db]
+  (fn [{:as request :keys [session]}]
+    (if-let [username (:username (friend/current-authentication))]
+      (if (and (not (email-verification-exempt? (req/path-info request)))
+               (not (:email_verified (user-m/find-user db username))))
+        (-> (response/redirect "/login/verify-email")
+            (assoc :session (assoc session
+                                   ::pending-email-verification-username username)))
+        (handler request))
+      (handler request))))
+
 (defn interactive-form-with-mfa-workflow
   [db event-emitter hibp]
   (fn [{:as request :keys [request-method]}]

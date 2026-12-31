@@ -189,6 +189,8 @@
          (wrap-exceptions error-reporter)
          (log/wrap-request-context))
      (-> (main-routes system)
+         ;; Must be inside friend/authenticate, it needs the current identity
+         (auth/wrap-require-verified-email db)
          (friend/authenticate
           {:workflows [(auth/interactive-form-with-mfa-workflow db event-emitter hibp)
                        (registration/workflow db hcaptcha email-validation hibp event-emitter)

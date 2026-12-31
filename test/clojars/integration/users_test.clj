@@ -226,10 +226,13 @@
           (fill-in "Email" "fixture2@example.org")
           (fill-in "Current password" "password1234")
           (press "Update")
+          ;; the profile redirect is intercepted by middleware, since the new email
+          ;; is verified, so we have to follow two redirects
+          (follow-redirect)
           (follow-redirect)
           (has (status? 200))
           (within [:div.small-section :> :h1]
-            (has (text? "Profile (fixture)"))))
+            (has (text? "Please verify your email address."))))
       (is (true? (email/wait-for-mock-emails)))
       (is (= "fixture2@example.org" (:email (user-m/find-user help/*db* "fixture"))))
       (is (false? (:email_verified (user-m/find-user help/*db* "fixture"))))

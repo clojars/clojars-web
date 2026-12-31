@@ -345,3 +345,44 @@
             (within [:div#notice]
               (has (text? "Too many incorrect attempts. Please request a new code."))))
         (is (false? (:email_verified (user-m/find-user help/*db* "lockuser"))))))))
+
+(deftest changing-email-requires-verification-before-using-the-app
+  (let [app (help/app)]
+    (register-as (session app) "fixture" "fixture@example.org" "password1234")
+    ;; email-changed (old + new) + verification email
+    (email/expect-mock-emails 3)
+    (let [state (-> (session app)
+                    (login-as "fixture" "password1234")
+                    (follow-redirect)
+                    (follow "profile")
+                    (kerodon.core/fill-in "Email" "fixture2@example.org")
+                    (kerodon.core/fill-in "Current password" "password1234")
+                    (press "Update")
+                    (follow-redirect)
+                    (follow-redirect)
+                    (has (status? 200))
+                    (within [:div.small-section :> :h1]
+                      (has (text? "Please verify your email address."))))]
+      (is (true? (email/wait-for-mock-emails)))
+      ;; the rest of the app is off limits until verified
+      (-> state
+          (visit "/")
+          (follow-redirect)
+          (within [:div.small-section :> :h1]
+            (has (text? "Please verify your email address."))))
+      (-> state
+          (visit "/profile")
+          (follow-redirect)
+          (within [:div.small-section :> :h1]
+            (has (text? "Please verify your email address."))))
+      ;; entering the code unlocks the app again
+      (-> state
+          (kerodon.core/fill-in "Verification Code" (latest-short-code))
+          (press "Verify")
+          (follow-redirect)
+          (within [:.light-article :> :h1]
+            (has (text? "Dashboard (fixture)")))
+          (visit "/profile")
+          (has (status? 200))
+          (within [:div.small-section :> :h1]
+            (has (text? "Profile (fixture)")))))))
