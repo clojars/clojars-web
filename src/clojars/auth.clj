@@ -78,22 +78,41 @@
   [key form-params params]
   (or (get form-params (name key)) (get params key "")))
 
+;; This handles the redirect directly instead of relying on friend. When a
+;; workflow returns an auth map, Friend builds the post-login redirect
+;; itself (see redirect-new-auth in cemerick.friend) and discards any
+;; :flash we attach, so a flash message would never reach the dashboard. Instead
+;; we build the redirect response ourselves, and do what Friend would have done:
+;; merge the identity into the session, and honor (then
+;; clear) ::friend/unauthorized-uri so the user still lands on the page they
+;; originally asked for.
+;;
+;; TODO: We use very little of friend now, and should probably just remove it.
 (defn- make-auth
-  [event-emitter {:as user username :user}]
-  (event/emit event-emitter :user-logged-in {:user user})
-  (log/info {:status :success})
-  (workflows/make-auth {:username username}
-                       {::friend/workflow          :interactive-form
-                        ::friend/redirect-on-auth? true}))
+  ([event-emitter user]
+   (make-auth event-emitter user nil nil))
+  ([event-emitter {:as user username :user} session flash-msg]
+   (event/emit event-emitter :user-logged-in {:user user})
+   (log/info {:status :success})
+   (let [auth (workflows/make-auth {:username username}
+                                   {::friend/workflow :interactive-form})]
+     (-> (response/redirect (or (::friend/unauthorized-uri session) "/"))
+         (assoc :flash flash-msg)
+         (assoc :session (-> (friend/merge-authentication {:session session} auth)
+                             :session
+                             (dissoc ::friend/unauthorized-uri)))))))
 
-(defn- maybe-complete-login
-  [event-emitter user]
-  (if (user-m/require-email-verification-to-login? user)
+(defn- maybe-require-email-verification
+  [event-emitter session {:as user email-verified? :email_verified}]
+  (if email-verified?
+    (make-auth event-emitter user)
     (do
       (log/info {:status :pending-email-verification})
-      (event/emit event-emitter :email-verification-email-requested {:user user})
-      (response/redirect "/login/verify-email"))
-    (make-auth event-emitter user)))
+      (event/emit event-emitter :login-without-verified-email {:user user})
+      (-> (response/redirect "/login/verify-email")
+          (assoc :session (-> session
+                              (dissoc ::pending-mfa-username)
+                              (assoc ::pending-email-verification-username (:user user))))))))
 
 (def pwned-password-login-message
   (str "Your password has appeared in a data breach, so we have disabled it. "
@@ -155,7 +174,7 @@
               (assoc :session (assoc session ::pending-mfa-username username))))
 
         :else
-        (maybe-complete-login event-emitter user)))))
+        (maybe-require-email-verification event-emitter session user)))))
 
 (defn- verify-mfa-step
   [db event-emitter {:as _request :keys [form-params params session]}]
@@ -166,12 +185,47 @@
                          :username username
                          :type     :mfa}
         (if (validate-otp db event-emitter user otp)
-          (maybe-complete-login event-emitter user)
+          (maybe-require-email-verification event-emitter session user)
           (do
             (log/info {:status :failed
                        :reason :otp-incorrect})
             (response/redirect "/login/mfa?otp_failed=Y")))))
     ;; No pending username — someone hit /login/mfa directly
+    (response/redirect "/login")))
+
+(defn- verify-email-step
+  "Handles POST /login/verify-email. A correct short code marks the email
+  verified and completes the login, since the pending state is only reachable
+  after the password (and MFA, if enabled) steps succeeded."
+  [db event-emitter {:as _request :keys [form-params params session]}]
+  (if-some [username (::pending-email-verification-username session)]
+    (let [code (str/trim (get-param :code form-params params))
+          user (user-m/find-user db username)]
+      (log/with-context {:tag      :authentication
+                         :username username
+                         :type    :email-verification}
+        (cond
+          (user-m/email-verification-attempts-exceeded? user)
+          (do
+            (log/info {:status :failed
+                       :reason :email-verification-attempts-exceeded})
+            (response/redirect "/login/verify-email?code_failed=locked"))
+
+          (user-m/verify-email-short-code db username code)
+          (do
+            (user-m/mark-email-verified db username)
+            (log/info {:status :email-verified})
+            (make-auth event-emitter
+                       (user-m/find-user db username)
+                       (dissoc session ::pending-email-verification-username)
+                       "Your email address has been verified."))
+
+          :else
+          (do
+            (user-m/record-failed-email-verification-attempt! db username)
+            (log/info {:status :failed
+                       :reason :email-code-incorrect})
+            (response/redirect "/login/verify-email?code_failed=Y")))))
     (response/redirect "/login")))
 
 (defn pending-mfa?
@@ -183,6 +237,34 @@
   [session]
   (some? (::pending-email-verification-username session)))
 
+(def ^:private email-verification-exempt-paths
+  #{"/login/verify-email"
+    "/login/verify-email/resend"
+    "/logout"})
+
+(defn- email-verification-exempt?
+  [path]
+  (or (contains? email-verification-exempt-paths path)
+      ;; the emailed verification link
+      (str/starts-with? path "/email-verification/")))
+
+(defn wrap-require-verified-email
+  "Ring middleware (must be inside `friend/authenticate`) that keeps a logged-in
+  user with an unverified email address out of the rest of the app. This covers
+  users who change their email address while logged in, and any session that
+  predates mandatory verification. They are sent to the verification page,
+  which needs the pending-verification session key set, as for logins."
+  [handler db]
+  (fn [{:as request :keys [session]}]
+    (if-let [username (:username (friend/current-authentication))]
+      (if (and (not (email-verification-exempt? (req/path-info request)))
+               (not (:email_verified (user-m/find-user db username))))
+        (-> (response/redirect "/login/verify-email")
+            (assoc :session (assoc session
+                                   ::pending-email-verification-username username)))
+        (handler request))
+      (handler request))))
+
 (defn interactive-form-with-mfa-workflow
   [db event-emitter hibp]
   (fn [{:as request :keys [request-method]}]
@@ -191,6 +273,7 @@
         (case path
           "/login"     (verify-password-step db event-emitter hibp request)
           "/login/mfa" (verify-mfa-step db event-emitter request)
+          "/login/verify-email" (verify-email-step db event-emitter request)
           ;; else
           nil)))))
 

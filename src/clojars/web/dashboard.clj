@@ -4,7 +4,7 @@
    [clojars.models.jar :as jar-m]
    [clojars.models.permission :as permission-m]
    [clojars.stats :as stats]
-   [clojars.web.common :refer [audit-table html-doc html-doc-with-large-header
+   [clojars.web.common :refer [audit-table flash html-doc html-doc-with-large-header
                                jar-link group-link tag
                                verified-group-badge verified-group-badge-small]]
    [clojars.web.structured-data :as structured-data]
@@ -80,13 +80,14 @@
    [:ul.recent-jars-list.row (map #(recent-jar stats %) (recent-jars db))]))
 
 (defn dashboard
-  [db account]
+  [db account flash-msg]
   (let [heading (format "Dashboard (%s)" account)]
     (html-doc
      heading
      {:account account}
      [:div.light-article.col-xs-12
       [:h1 heading]
+      (flash flash-msg)
       [:div.col-xs-12.col-sm-4
        [:div.dash-palette
         [:h2 "Your Projects"]

@@ -186,6 +186,18 @@
    ["create extension if not exists citext"
     "alter table users alter column email type citext"]))
 
+(defn- add-email-verification-short-code-to-users
+  [tx]
+  (db/do-commands
+   tx
+   ["alter table users add email_verification_short_code text"]))
+
+(defn- add-email-verification-failed-attempts-to-users
+  [tx]
+  (db/do-commands
+   tx
+   ["alter table users add email_verification_failed_attempts integer not null default 0"]))
+
 (def migrations
   [#'initial-schema
    #'add-deploy-tokens-table
@@ -208,7 +220,9 @@
    #'add-email-verification-to-users
    #'add-merged-usernames-to-users
    #'add-unique-constraint-to-users-email
-   #'change-users-email-to-citext])
+   #'change-users-email-to-citext
+   #'add-email-verification-short-code-to-users
+   #'add-email-verification-failed-attempts-to-users])
 
 (defn migrate [db]
   (db/do-commands db

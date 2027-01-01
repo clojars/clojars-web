@@ -60,10 +60,10 @@
   [{:as _system :keys [db email-validation event-emitter hcaptcha hibp mailer search stats]}]
   (let [db (:spec db)]
     (routes
-     (GET "/" _
+     (GET "/" {:keys [flash]}
           (try-account
            #(if %
-              (dashboard db %)
+              (dashboard db % flash)
               (index-page db stats %))))
      (GET "/search" {:keys [params]}
           (try-account
@@ -189,6 +189,8 @@
          (wrap-exceptions error-reporter)
          (log/wrap-request-context))
      (-> (main-routes system)
+         ;; Must be inside friend/authenticate, it needs the current identity
+         (auth/wrap-require-verified-email db)
          (friend/authenticate
           {:workflows [(auth/interactive-form-with-mfa-workflow db event-emitter hibp)
                        (registration/workflow db hcaptcha email-validation hibp event-emitter)

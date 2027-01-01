@@ -226,10 +226,13 @@
           (fill-in "Email" "fixture2@example.org")
           (fill-in "Current password" "password1234")
           (press "Update")
+          ;; the profile redirect is intercepted by middleware, since the new email
+          ;; is verified, so we have to follow two redirects
+          (follow-redirect)
           (follow-redirect)
           (has (status? 200))
           (within [:div.small-section :> :h1]
-            (has (text? "Profile (fixture)"))))
+            (has (text? "Please verify your email address."))))
       (is (true? (email/wait-for-mock-emails)))
       (is (= "fixture2@example.org" (:email (user-m/find-user help/*db* "fixture"))))
       (is (false? (:email_verified (user-m/find-user help/*db* "fixture"))))
@@ -448,6 +451,52 @@
     (is (= "Your Clojars password was changed" title))
     (is (re-find #"has changed the password on your 'fixture'" body))
     (is (re-find #"Client IP" body))))
+
+(deftest unverified-user-can-reset-password-but-must-still-verify-email
+  ;; Forgot-password must work for unverified accounts, since it's the recovery
+  ;; path for accounts that can't otherwise get in. It doesn't pass through the
+  ;; login gate, so the user is only asked to verify on the following login.
+  (let [app (help/app)
+        password "some-secret!"]
+    (user-m/add-user help/*db* "fixture@example.org" "fixture" "password1234")
+    (is (false? (:email_verified (user-m/find-user help/*db* "fixture"))))
+    (email/expect-mock-emails 1)
+    (-> (session app)
+        (visit "/forgot-password")
+        (fill-in "Email or Username" "fixture")
+        (press "Email me a password reset link")
+        (has (status? 200))
+        (within [:p]
+          (has (text? "If your account was found, you should get an email with a link to reset your password soon."))))
+    (is (true? (email/wait-for-mock-emails)))
+    (let [[to subject message] (first @email/mock-emails)
+          [_ reset-link] (re-find #"click on the following link:\n\n([^ ]+)\n\n" message)]
+      (is (= "fixture@example.org" to))
+      (is (= "Password reset for Clojars" subject))
+      (is (string? reset-link))
+      (email/clear-mock-emails)
+      ;; password-changed notification + verification email on the next login
+      (email/expect-mock-emails 2)
+      (-> (session app)
+          (visit reset-link)
+          (has (status? 200))
+          (fill-in "New password" password)
+          (fill-in "Confirm new password" password)
+          (press "Update my password")
+          (follow-redirect)
+          (has (status? 200))
+          (within [:div#notice]
+            (has (text? "Your password was updated.")))
+          ;; the new password works, but login still requires verification
+          (login-as "fixture" password)
+          (follow-redirect)
+          (has (status? 200))
+          (within [:div.small-section :> :h1]
+            (has (text? "Please verify your email address."))))
+      (is (true? (email/wait-for-mock-emails)))
+      (is (= #{"Your Clojars password was changed"
+               "Confirm your Clojars email address"}
+             (into #{} (map second) @email/mock-emails))))))
 
 (deftest user-can-enter-invalid-email-for-password-reset
   (email/expect-mock-emails 0)
